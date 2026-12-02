@@ -56,7 +56,8 @@ HA lock commands to the lock.
   bluetooth_proxy:
     active: true
   ```
-- Your lock's keys in a `devices.json` (next section).
+- A second ("household") Alfred account that your lock is shared to. alfred2mqtt
+  signs in with it to read the lock's keys (next section).
 
 ## Getting your lock keys
 
@@ -92,16 +93,34 @@ option `device_refresh`):
 
 If the cloud is unreachable, a cached `devices.json` is used. With no cache,
 alfred2mqtt keeps running and retries with a growing delay (5 min up to 6 h); a
-rejected login (wrong password) is not retried. The password is only needed for
-the first fetch; remove it afterwards and the cache keeps working. To fetch by hand:
+rejected login (wrong password) is not retried. Re-sharing or re-adding the lock
+in the app can change its keys: delete `devices.json` (or set `refresh: always`
+once) and restart to fetch them again.
+
+To check that the cache still matches the account without changing anything:
 
 ```bash
-alfred2mqtt login                 # prompts for the password, writes devices.json
-alfred2mqtt login --check         # compare with the cache by fingerprint; writes nothing
+docker exec -it alfred2mqtt alfred2mqtt login --check   # signs in once; prints SAME/DIFF per field only
 ```
 
-You can also write `devices.json` yourself (or pin `locks:` in `config.yaml`);
-that skips the cloud entirely:
+### Without storing your password
+
+The password is only needed while there is no `devices.json`. If you'd rather
+not keep it in the container's settings, fetch the keys once by hand; the
+password is prompted for and never stored:
+
+```bash
+docker run --rm -it -v /srv/alfred2mqtt:/data ghcr.io/ctrought/alfred2mqtt:latest login
+```
+
+That writes `/srv/alfred2mqtt/devices.json`. Then run the container without
+`ALFRED_EMAIL`/`ALFRED_PASSWORD`; it uses the cached keys and never contacts the
+cloud. (From a source checkout the same command is `alfred2mqtt login`.)
+
+### Without the Alfred cloud
+
+To avoid the cloud entirely, provide the keys yourself, either as a
+`devices.json` or as a `locks:` list in `config.yaml`:
 
 ```json
 [
@@ -117,8 +136,8 @@ that skips the cloud entirely:
 ]
 ```
 
-Without cloud access the keys can still be extracted from the Alfred Home Android
-app with [Frida](https://frida.re) on a rooted device or emulator:
+The keys can be extracted from the Alfred Home Android app with
+[Frida](https://frida.re) on a rooted device or emulator, with the app signed in:
 
 ```bash
 pip install 'frida==16.7.19'          # plus the matching frida-server on the device
