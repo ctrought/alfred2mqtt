@@ -1,0 +1,45 @@
+# Home Assistant add-on manifest. Runs the SAME published image as the
+# standalone container; bump `version` to the image tag on each release.
+name: Alfred2MQTT
+version: "0.1.0"
+slug: alfred2mqtt
+description: Local control of Alfred smart locks (DB1) via MQTT
+url: https://github.com/ctrought/alfred2mqtt
+image: ghcr.io/ctrought/alfred2mqtt
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+host_network: true
+init: false
+map:
+  - addon_config:rw
+services:
+  - mqtt:want
+options:
+  ble_adapter: esphome
+  esphome_host: ""
+  esphome_port: 6053
+  esphome_noise_psk: ""
+  poll_interval: 3600
+  one_touch_window: 180
+  stay_connected: false
+  log_level: info
+  mqtt_host: ""
+  mqtt_port: 1883
+  mqtt_user: ""
+  mqtt_pass: ""
+schema:
+  ble_adapter: list(esphome|bleak|none)
+  esphome_host: str?
+  esphome_port: port?
+  esphome_noise_psk: str?
+  poll_interval: int(300,86400)
+  one_touch_window: int(30,900)
+  stay_connected: bool
+  log_level: list(debug|info|warning|error)
+  mqtt_host: str?
+  mqtt_port: port?
+  mqtt_user: str?
+  mqtt_pass: password?

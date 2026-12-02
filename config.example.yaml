@@ -1,0 +1,49 @@
+# alfred2mqtt configuration. Every key can also be set by the env var in the
+# trailing comment (env wins over this file). As a Home Assistant add-on, the
+# add-on options are mapped to those same env vars (see hassio.py).
+
+mqtt:
+  host: localhost            # env: MQTT_HOST
+  port: 1883                 # env: MQTT_PORT
+  username:                  # env: MQTT_USER
+  password:                  # env: MQTT_PASS
+  base_topic: alfred2mqtt    # env: MQTT_BASE_TOPIC
+  discovery_prefix: homeassistant   # env: MQTT_DISCOVERY_PREFIX
+
+alfred:
+  devices_file: devices.json # env: DEVICES_FILE  (lock keys; see README)
+
+ble:
+  enabled: true
+  adapter: esphome           # env: BLE_ADAPTER  (esphome|bleak|none)
+  esphome_host:              # env: ESPHOME_HOST   (the dedicated proxy near the door)
+  esphome_port: 6053         # env: ESPHOME_PORT
+  esphome_noise_psk:         # env: ESPHOME_NOISE_PSK  (API encryption key)
+  bleak_adapter:             # env: BLEAK_ADAPTER  (e.g. hci0, when adapter=bleak)
+  poll_interval: 3600        # env: BLE_POLL_INTERVAL  (seconds between state/battery reads;
+                             #   changes at the door arrive live anyway — 21600 saves battery)
+  heartbeat_interval: 5      # env: BLE_HEARTBEAT_INTERVAL  (keep-alive while connected)
+  one_touch_window: 180      # env: BLE_ONE_TOUCH_WINDOW  (seconds "Arm One Touch Unlock" stays armed)
+  stay_connected: false      # env: BLE_STAY_CONNECTED  (hold the session open: live keypad /
+                             #   thumb-turn events with their method, but more battery use)
+
+# The Alfred Wi-Fi Bridge (WB1) is not supported yet; leave it off.
+wifi_bridge:
+  enabled: false
+  listen_host: 0.0.0.0
+  listen_port: 0
+
+transport_order: [ble]
+
+# Locks are normally read from devices.json (see README: "Getting your lock
+# keys"). You can also pin them here; `key` is the lock's password1 (hex).
+# locks:
+#   - lock_id: "xxxx"
+#     name: Front Door
+#     mac: "AA:BB:CC:DD:EE:FF"
+#     model: DB1
+#     key: ""                # password1 (hex)
+#     password2: ""
+#     system_id: ""
+#     bridge_id: ""
+#     unlock_code: ""        # if set, HA must send this code to unlock

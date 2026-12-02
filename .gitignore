@@ -1,0 +1,35 @@
+# secrets & per-user data (keep the dir, ignore its contents)
+secrets/*
+!secrets/.gitkeep
+devices.json
+/config.yaml
+# docker-compose.example.yml keeps config.yaml + devices.json (lock keys) here
+data/
+*.apk
+*.apks
+*.xapk
+
+# reverse-engineering scratch: APKs, jadx output, Bluetooth and network
+# captures. These can hold lock keys and account data, so never commit them.
+re_workspace/
+captures/
+bugreport*.zip
+btsnoop*.log
+*.pcap
+*.pcapng
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+*.swp
+
+# reverse-engineering tools kept locally for future protocol work (not shipped)
+tools/re/
+
+# local, uncommitted notes and saved device configs (may hold hosts/keys)
+local/
