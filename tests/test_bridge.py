@@ -150,3 +150,43 @@ def test_model_specific_entities_published_once(bridge):
     bridge.client.published.clear()
     bridge._publish_status("lk1", status)          # same features: no re-publish
     assert not any("/config" in t for t in bridge.client.published)
+
+
+def test_stop_sends_offline_before_disconnecting(bridge):
+    calls = []
+
+    class Info:
+        def wait_for_publish(self, timeout=None):
+            calls.append(("wait", timeout))
+
+    class Client:
+        def publish(self, topic, payload=None, retain=False):
+            calls.append(("publish", topic, payload, retain))
+            return Info()
+
+        def disconnect(self):
+            calls.append(("disconnect",))
+
+        def loop_stop(self):
+            calls.append(("loop_stop",))
+    bridge.client = Client()
+    bridge.stop()
+    assert [c[0] for c in calls] == ["publish", "wait", "disconnect", "loop_stop"]
+    assert calls[0][2:] == ("offline", True) and calls[1][1]
+
+
+def test_stop_still_disconnects_when_offline_cannot_be_sent(bridge):
+    calls = []
+
+    class Client:
+        def publish(self, *a, **kw):
+            raise RuntimeError("not connected")
+
+        def disconnect(self):
+            calls.append("disconnect")
+
+        def loop_stop(self):
+            calls.append("loop_stop")
+    bridge.client = Client()
+    bridge.stop()
+    assert calls == ["disconnect", "loop_stop"]

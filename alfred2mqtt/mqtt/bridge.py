@@ -73,12 +73,17 @@ class Bridge:
         self.client.loop_start()
 
     def stop(self) -> None:
+        """Publish offline, then disconnect. A clean disconnect suppresses the
+        will, so the offline message must be sent before the network loop stops."""
         base = self.cfg.mqtt.base_topic
         try:
-            self.client.publish(f"{base}/bridge/availability", "offline", retain=True)
+            info = self.client.publish(f"{base}/bridge/availability", "offline", retain=True)
+            info.wait_for_publish(timeout=2)
+        except Exception as e:  # noqa: BLE001 — not connected, queue full, ...
+            log.debug("could not publish offline: %s", e)
         finally:
-            self.client.loop_stop()
             self.client.disconnect()
+            self.client.loop_stop()
 
     # -- MQTT callbacks ----------------------------------------------------
 

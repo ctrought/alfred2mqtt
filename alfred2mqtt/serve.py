@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import signal
+import sys
 
 from .cloud.bootstrap import Provision, bootstrap, can_login, login_and_cache
 from .cloud.client import AlfredAuthError
@@ -18,6 +20,36 @@ log = logging.getLogger("alfred2mqtt.serve")
 # Background key-fetch retry (only when there is no cached devices.json).
 RETRY_FIRST = 300          # seconds
 RETRY_MAX = 6 * 3600
+# Podman/Docker send SIGTERM and SIGKILL after 10 s; finish well before that.
+SHUTDOWN_TIMEOUT = 5       # seconds for the transports to disconnect
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+def _exit_on_signal(signum, frame) -> None:   # noqa: ARG001
+    """Outside the event loop (the startup key fetch): exit at once.
+
+    In a container alfred2mqtt is PID 1, and the kernel drops signals PID 1 has
+    no handler for, so without this SIGTERM is ignored until the SIGKILL."""
+    log.info("received %s; exiting", signal.Signals(signum).name)
+    sys.exit(0)
+
+
+def _install_sync_handlers() -> None:
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, _exit_on_signal)
+
+
+def _install_loop_handlers(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+    """Inside the event loop: ask the main loop to shut down cleanly."""
+    def on_signal(sig: signal.Signals) -> None:
+        if not stop.is_set():
+            log.info("received %s; shutting down", sig.name)
+        stop.set()
+    for sig in STOP_SIGNALS:
+        try:
+            loop.add_signal_handler(sig, on_signal, sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass    # not the main thread (tests) or no signal support
 
 
 def _resolve_locks(cfg: Config) -> list[LockConfig]:
@@ -53,9 +85,12 @@ async def _provision_retry(cfg: Config, restart: asyncio.Event) -> None:
 
 
 async def _run(cfg: Config, prov: Provision | None = None) -> bool:
-    """Run the bridge. Returns True when it should be started again (keys arrived)."""
+    """Run the bridge until SIGTERM/SIGINT. Returns True when it should be
+    started again (keys arrived)."""
     locks = _resolve_locks(cfg)
     restart = asyncio.Event()
+    stop = asyncio.Event()
+    _install_loop_handlers(asyncio.get_running_loop(), stop)
     retry_task = None
     if not locks:
         log.warning("no locks configured; provide devices.json (see README) or a "
@@ -120,28 +155,48 @@ async def _run(cfg: Config, prov: Provision | None = None) -> bool:
 
     poller = asyncio.create_task(poll())
     try:
-        while not restart.is_set():
+        while not (restart.is_set() or stop.is_set()):
             for c in bridge.controllers.values():
                 c.tick()
-            await asyncio.sleep(5)
+            try:
+                await asyncio.wait_for(stop.wait(), 5)
+            except TimeoutError:
+                pass
     except (KeyboardInterrupt, asyncio.CancelledError):
-        pass
+        stop.set()
     finally:
         poller.cancel()
         if retry_task:
             retry_task.cancel()
-        for t in ordered:
-            await t.stop()
+        await _stop_transports(ordered)
         bridge.stop()
-    return restart.is_set()
+    return restart.is_set() and not stop.is_set()
+
+
+async def _stop_transports(transports) -> None:
+    """Disconnect every transport, but never take longer than SHUTDOWN_TIMEOUT."""
+    async def one(t):
+        try:
+            await t.stop()
+        except Exception as e:  # noqa: BLE001 — shutting down anyway
+            log.debug("stopping %s: %s", type(t).__name__, e)
+    try:
+        await asyncio.wait_for(asyncio.gather(*(one(t) for t in transports)),
+                               SHUTDOWN_TIMEOUT)
+    except TimeoutError:
+        log.warning("transports did not stop within %d s; exiting anyway",
+                    SHUTDOWN_TIMEOUT)
 
 
 def run(config_path: str) -> None:
     cfg = Config.load(config_path)
     logging.getLogger().setLevel(cfg.log_level.upper())
+    _install_sync_handlers()
     # Resolve the lock keys before anything starts: sign in to the Alfred cloud
     # if policy says so (no cache yet, or refresh=always). An explicit `locks:`
     # list never touches the cloud.
     prov = Provision() if cfg.locks else bootstrap(cfg.alfred)
     while asyncio.run(_run(cfg, prov)):
+        _install_sync_handlers()    # asyncio put back the defaults when it closed
         prov = Provision()          # the keys are cached now; don't sign in again
+    log.info("stopped")
