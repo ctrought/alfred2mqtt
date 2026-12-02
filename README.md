@@ -43,12 +43,13 @@ thumb-turn.
 ## Quick start
 
 You need an MQTT broker connected to Home Assistant, an ESP32 Bluetooth proxy
-near the door (see [Requirements](#requirements)), and a second Alfred account
-that your lock is shared to.
+near the door (see [Requirements](#requirements)), and an Alfred account that
+has the lock: your own, or a second account you share the lock to (see
+[Getting your lock keys](#getting-your-lock-keys)).
 
 ```bash
 docker run -d --name alfred2mqtt --restart unless-stopped --network host \
-  -e ALFRED_EMAIL=household@example.com -e ALFRED_PASSWORD='your-password' \
+  -e ALFRED_EMAIL=you@example.com -e ALFRED_PASSWORD='your-password' \
   -e MQTT_HOST=your-broker-host \
   -e ESPHOME_HOST=alfred-ble-proxy.local -e ESPHOME_NOISE_PSK='proxy-api-key' \
   -e TZ=America/New_York \
@@ -101,8 +102,9 @@ down, and the Wi-Fi bridge isn't used at all.
   bluetooth_proxy:
     active: true
   ```
-- A second ("household") Alfred account that your lock is shared to. alfred2mqtt
-  signs in with it to read the lock's keys (next section).
+- An Alfred account that has the lock: your own, or a second account the lock
+  is shared to. alfred2mqtt signs in with it once to read the lock's keys (next
+  section).
 
 ## Getting your lock keys
 
@@ -114,12 +116,19 @@ local; the cloud is only used to read the keys.
 Give it the account with `ALFRED_EMAIL` / `ALFRED_PASSWORD` (or the matching
 `config.yaml` keys or app options), as in [Quick start](#quick-start).
 
+Your own account works: signing in from alfred2mqtt doesn't sign you out of
+the Alfred app on your phone. A second account is optional. To use one, create
+it in the Alfred app, share your lock to it (**Share → Bluetooth key**), accept
+the share on that account, and put *that* account in alfred2mqtt. That keeps
+your own password off the server.
+
 > [!IMPORTANT]
-> **Use a separate household account, not your own.** An Alfred account can be
-> signed in on one device at a time, so signing in from alfred2mqtt signs the
-> phone out. Create a second account in the Alfred app, share your lock to it
-> (**Share → Bluetooth key**), accept the share, and put *that* account in
-> alfred2mqtt. A shared account gets the same lock keys.
+> **The share's role doesn't limit alfred2mqtt.** Guest, Family and Admin shares
+> all get the same lock keys as the owner, and the lock can't tell who is
+> connecting. The Alfred app enforces roles, schedules and disabled shares on
+> the phone; the lock never sees them. Whichever account you use, alfred2mqtt
+> can do everything the owner can over Bluetooth, and deleting the share doesn't
+> take that away (see [Security](#security)).
 
 When it signs in is controlled by `alfred.refresh` (`DEVICES_REFRESH`, add-on
 option `device_refresh`):
@@ -132,9 +141,10 @@ option `device_refresh`):
 
 If the cloud is unreachable, a cached `devices.json` is used. With no cache,
 alfred2mqtt keeps running and retries with a growing delay (5 min up to 6 h); a
-rejected login (wrong password) is not retried. Re-sharing or re-adding the lock
-in the app can change its keys: delete `devices.json` (or set `refresh: always`
-once) and restart to fetch them again.
+rejected login (wrong password) is not retried. Sharing the lock never changes
+its keys, but removing it from the app and adding it again (pairing it again)
+can: delete `devices.json` (or set `refresh: always` once) and restart to fetch
+them again.
 
 To check that the cache still matches the account without changing anything:
 
@@ -142,6 +152,11 @@ To check that the cache still matches the account without changing anything:
 docker exec -it alfred2mqtt alfred2mqtt login --check   # signs in once; prints SAME/DIFF per field only
 # Podman: podman exec -it alfred2mqtt alfred2mqtt login --check
 ```
+
+For a lock shared to the account it also prints the share's role, whether it is
+enabled, its state and its schedule. Add `--email other@example.com` to check a
+different account: it prompts for that account's password and never reuses
+`ALFRED_PASSWORD`, which belongs to `ALFRED_EMAIL`.
 
 ### Without storing your password
 
@@ -233,7 +248,7 @@ For Home Assistant OS or Supervised. It runs the same image.
 1. **Settings → Apps → App store → ⋮ → Repositories**, add
    `https://github.com/ctrought/alfred2mqtt`, then install **Alfred2MQTT**.
 2. In the app's configuration set `alfred_email` and `alfred_password` (the
-   household account, see above), `esphome_host` and `esphome_noise_psk`. The
+   account that has the lock, see above), `esphome_host` and `esphome_noise_psk`. The
    MQTT broker is picked up from Home Assistant automatically. Start the app; it
    caches the keys in `devices.json` in the app's config folder
    (`/addon_configs/<id>_alfred2mqtt/`).
@@ -257,7 +272,7 @@ lists every key.
 
 | Environment variable | `config.yaml` | App option | Purpose |
 |---|---|---|---|
-| `ALFRED_EMAIL` / `ALFRED_PASSWORD` | `alfred.email` / `password` | `alfred_email` / `alfred_password` | The household Alfred account used to fetch the keys |
+| `ALFRED_EMAIL` / `ALFRED_PASSWORD` | `alfred.email` / `password` | `alfred_email` / `alfred_password` | The Alfred account (your own, or one the lock is shared to) used once to fetch the keys |
 | `DEVICES_REFRESH` | `alfred.refresh` | `device_refresh` | When to sign in: `if_missing` (default), `always` or `never` |
 | `DEVICES_FILE` | `alfred.devices_file` | – | Path to the `devices.json` key cache |
 | `MQTT_HOST` … `MQTT_PASS` | `mqtt.host` / `port` / `username` / `password` | `mqtt_*` | Your broker. Blank in the app means Home Assistant's broker |
@@ -341,7 +356,7 @@ setup and troubleshooting.
 |---|---|
 | `alfred2mqtt serve` | Runs the MQTT bridge. This is what the container does |
 | `alfred2mqtt login` | Fetches lock keys from your Alfred account into `devices.json` |
-| `alfred2mqtt login --check` | Compares the account's keys with `devices.json` by fingerprint; writes nothing |
+| `alfred2mqtt login --check [--email ADDR]` | Compares the account's keys with `devices.json` by fingerprint and shows the share's role; writes nothing |
 | `alfred2mqtt list` | Shows the locks in `devices.json`, keys masked |
 | `alfred2mqtt probe [--lock ID]` | Connects once and prints state and battery |
 | `alfred2mqtt lock` / `unlock [--lock ID]` | Operates a lock directly |
@@ -355,6 +370,9 @@ In a container, prefix them with `docker exec -it alfred2mqtt` (or `podman exec`
 - **Door events arrive within about 10 s**, not instantly, unless
   `stay_connected` is on (which costs battery).
 - **PIN codes, schedules and fingerprints aren't managed.** Use the Alfred app.
+- **Share roles and schedules don't apply.** The lock's Bluetooth login has no
+  notion of a user, so alfred2mqtt has full control even through a Guest,
+  scheduled or disabled share (see [Security](#security)).
 - **The Wi-Fi bridge (WB1) isn't used.** Its link to the cloud can't be made local.
 - **Only the DB1 is tested.** Other Alfred/Kaadas Bluetooth locks with the same
   protocol may work.
@@ -366,9 +384,9 @@ In a container, prefix them with `docker exec -it alfred2mqtt` (or `podman exec`
 | Problem | What to do |
 |---|---|
 | `could not fetch lock keys: /v1/signin: …` | Check `ALFRED_EMAIL`/`ALFRED_PASSWORD`. Rejected logins aren't retried; fix them and restart |
-| The Alfred app on your phone got signed out | You used your own account. Use a household account the lock is shared to |
-| Lock stops responding after re-adding or re-sharing it | The keys changed. Delete `devices.json` (or set `DEVICES_REFRESH=always` once) and restart |
-| `the account has no Bluetooth door locks` | Accept the share in the Alfred app on the household account first |
+| Lock stops responding after removing and re-adding it in the app | Pairing again changed the keys. Delete `devices.json` (or set `DEVICES_REFRESH=always` once) and restart |
+| `the account has no Bluetooth door locks` | If you use a second account, accept the share in the Alfred app on that account first |
+| `the Alfred app restricts this share …, but the lock can't enforce that` | Informational: the share is disabled, expired or on a schedule in the app, but alfred2mqtt still has full control (see [Security](#security)) |
 | Lock shows unavailable or JAMMED | The lock was asleep or out of range of the proxy. Check the proxy's distance and that nothing else uses it |
 | More detail needed | Set `LOG_LEVEL=DEBUG`. Passwords and keys are never logged, even then |
 
@@ -416,6 +434,14 @@ key fetch.
 - The Alfred cloud is contacted only to sign in and read the keys. The password
   is sent encrypted as the Alfred app sends it, and tokens are never stored. No
   password, token or key is logged or published to MQTT.
+- **Shares don't limit alfred2mqtt, and deleting one doesn't revoke it.** Every
+  share role (Guest, Family, Admin) gets the same key pair and system ID as the
+  owner, and the lock's Bluetooth login carries no user or role. Roles,
+  schedules and "disabled" are enforced only by the Alfred app. Disabling or
+  deleting the share later doesn't change the keys already in `devices.json`;
+  they keep opening the lock. The keys change only when the lock is paired
+  again (removed from the Alfred app and added back; not yet tested here), so
+  do that if a copy of `devices.json` may have leaked.
 - The bridge connects to the broker without TLS. Use broker authentication, and
   treat your broker as able to unlock your door. Consider `unlock_code`.
 

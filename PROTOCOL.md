@@ -119,6 +119,14 @@ the 4-byte `session_token` at plaintext bytes `[1:5]` → all further commands u
 `password1 ‖ session_token`. The lock acks each command with an opcode-`0x00`
 frame echoing the TSN.
 
+**No users over Bluetooth.** The auth request is only the system id encrypted
+with `password1 ‖ password2`; neither it nor the commands (operate
+`[action, 0x04, 0x00]`, settings `[id, len, value]`) carry an account, user slot
+or role. The three secrets are lock-wide, so whoever holds them is, to the lock,
+the owner's phone. `password2` is issued by the lock itself when it is paired
+(`ui/add/lock/P.java`, then `POST /v2/userdevs/bind`); pairing again is the only
+way the keys change.
+
 ## Opcodes (offset 3)
 
 | Opcode | Meaning | Payload |
@@ -318,5 +326,29 @@ padding) of `HMAC-SHA256(signToken, "HMAC-SHA256\n<ms>\n" + sha256hex(canon))` a
 In `extend`, `password1`/`password2` are base64 of a Blowfish/ECB/PKCS5 encryption
 (with an app-wide key) of the key as a hex string plus one terminator byte;
 `systemId` is plain hex. After unwrapping they are the 12-byte key A, the 4-byte
-key B and the 8-byte system id used above. A lock shared to another account
-returns the same keys.
+key B and the 8-byte system id used above.
+
+### Shared locks
+
+A lock shared to the account has `conType` 1 in `device-list` and is fetched with
+`isshare: 1`. Its `extend` has the same `password1`/`password2`/`systemId` as the
+owner's (verified: Guest, Family and Admin shares all returned the owner's
+values), plus `shareinfo` describing the share (`model/SharedKey.java`):
+
+| Field | Meaning |
+|---|---|
+| `level` | 0 Guest, 1 Family, 2 Admin |
+| `enable` | 1 enabled, 0 disabled by the owner |
+| `state` | 0 waiting (not accepted), 1 expired, 2 received (active), 3 deleted |
+| `type`, `week`, `start`, `end` | schedule: 2 weekly (`week` = 7 flags, `start`/`end` time of day), 3 period (`start`/`end` unix seconds), else always |
+| `devalias` | the recipient's name for the lock |
+
+There is no per-share key. Creating, accepting, editing, disabling and deleting
+a share are cloud calls only (`/v1/dev/share`, `/v1/share/accept`,
+`/v1/share/update`, `/v1/share/delete`); nothing is written to the lock. The app
+enforces the role (`KdsLock.isLevelAdmin` / `isLevelMaster`) and a disabled or
+deleted share (`isSharingButDisabled`, the main screen) on the phone, and shows
+the schedule without checking it. The lock can enforce none of them, and keys a
+client has already cached keep working after the share is changed or removed.
+(PIN, card and fingerprint slots are different: they live on the lock with
+their own schedules, set through `/v1/dev/keyschedule` and `/v1/dev/postkeys`.)

@@ -11,8 +11,8 @@ mqtt:
   discovery_prefix: homeassistant   # env: MQTT_DISCOVERY_PREFIX
 
 alfred:
-  # Use a dedicated household Alfred account that the lock is shared to (an
-  # account can be signed in on one device at a time; see README).
+  # An Alfred account that has the lock: your own, or a second account the lock
+  # is shared to. Any share role gives full Bluetooth control (see README).
   email:                     # env: ALFRED_EMAIL
   password:                  # env: ALFRED_PASSWORD
   devices_file: devices.json # env: DEVICES_FILE  (cache of the fetched lock keys, mode 600)
