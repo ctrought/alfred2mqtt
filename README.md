@@ -61,7 +61,47 @@ HA lock commands to the lock.
 ## Getting your lock keys
 
 Each lock has a key pair and a system ID that the Alfred app holds after you add
-the lock to your account. alfred2mqtt reads them from a `devices.json` file:
+the lock to your account. alfred2mqtt fetches them from the Alfred cloud **on
+first start** and caches them in `devices.json` (mode 600). Control is always
+local; the cloud is only used to read the keys.
+
+Set the account and start the container:
+
+```bash
+docker run -d --name alfred2mqtt --network host \
+  -e ALFRED_EMAIL=household@example.com -e ALFRED_PASSWORD='your-password' \
+  -e MQTT_HOST=your-broker-host -e ESPHOME_HOST=your-proxy \
+  -v /srv/alfred2mqtt:/data ghcr.io/ctrought/alfred2mqtt:latest
+```
+
+> [!IMPORTANT]
+> **Use a separate household account, not your own.** An Alfred account can be
+> signed in on one device at a time, so signing in from alfred2mqtt signs the
+> phone out. Create a second account in the Alfred app, share your lock to it
+> (**Share → Bluetooth key**), accept the share, and put *that* account in
+> alfred2mqtt. A shared account gets the same lock keys.
+
+When it signs in is controlled by `alfred.refresh` (`DEVICES_REFRESH`, add-on
+option `device_refresh`):
+
+| Value | Behaviour |
+|---|---|
+| `if_missing` (default) | sign in only when there is no cached `devices.json` |
+| `always` | sign in at every start and refresh the cache |
+| `never` | never sign in; use `devices.json` or `locks:` as written |
+
+If the cloud is unreachable, a cached `devices.json` is used. With no cache,
+alfred2mqtt keeps running and retries with a growing delay (5 min up to 6 h); a
+rejected login (wrong password) is not retried. The password is only needed for
+the first fetch; remove it afterwards and the cache keeps working. To fetch by hand:
+
+```bash
+alfred2mqtt login                 # prompts for the password, writes devices.json
+alfred2mqtt login --check         # compare with the cache by fingerprint; writes nothing
+```
+
+You can also write `devices.json` yourself (or pin `locks:` in `config.yaml`);
+that skips the cloud entirely:
 
 ```json
 [
@@ -77,17 +117,15 @@ the lock to your account. alfred2mqtt reads them from a `devices.json` file:
 ]
 ```
 
-Automatic key fetch by signing in to your Alfred account is **not implemented
-yet**. Today the keys are extracted from the Alfred Home Android app with
-[Frida](https://frida.re) on a rooted device or emulator:
+Without cloud access the keys can still be extracted from the Alfred Home Android
+app with [Frida](https://frida.re) on a rooted device or emulator:
 
 ```bash
 pip install 'frida==16.7.19'          # plus the matching frida-server on the device
 python3 tools/extract_keys_frida.py --device emulator-5554 --out devices.json
 ```
 
-Sign in to the Alfred app first. The script writes `devices.json` and prints only
-a masked summary. Treat the file like a house key: `chmod 600`, never share it.
+Treat `devices.json` like a house key: keep it `chmod 600` and never share it.
 
 ## Install
 
@@ -95,9 +133,8 @@ a masked summary. Treat the file like a house key: `chmod 600`, never share it.
 
 ```bash
 mkdir -p data
-cp config.example.yaml data/config.yaml     # set the MQTT broker and the proxy
-cp /path/to/devices.json data/
-chmod 600 data/devices.json data/config.yaml
+cp config.example.yaml data/config.yaml     # set the MQTT broker, the proxy, the Alfred account
+chmod 600 data/config.yaml
 docker compose -f docker-compose.example.yml up -d
 ```
 
@@ -112,10 +149,11 @@ docker run -d --name alfred2mqtt --restart unless-stopped --network host \
 
 1. **Settings → Apps → App store → ⋮ → Repositories**, add
    `https://github.com/ctrought/alfred2mqtt`, then install **Alfred2MQTT**.
-2. Copy `devices.json` into the app's config folder
-   (`/addon_configs/<id>_alfred2mqtt/`, via the File editor or Samba app).
-3. In the app's configuration set `esphome_host` and `esphome_noise_psk`. The
-   MQTT broker is picked up from Home Assistant automatically. Start the app.
+2. In the app's configuration set `alfred_email` and `alfred_password` (the
+   household account, see above), `esphome_host` and `esphome_noise_psk`. The
+   MQTT broker is picked up from Home Assistant automatically. Start the app; it
+   caches the keys in `devices.json` in the app's config folder
+   (`/addon_configs/<id>_alfred2mqtt/`).
 
 The lock appears under **Settings → Devices & services → MQTT**.
 
@@ -135,7 +173,9 @@ add-on options map to the same variables. The essentials:
 | `ble.one_touch_window` | `BLE_ONE_TOUCH_WINDOW` | seconds One Touch Unlock stays armed (default 180) |
 | `ble.stay_connected` | `BLE_STAY_CONNECTED` | `true` holds the Bluetooth session open permanently: instant door updates and Activity events that say keypad/thumb-turn, but the lock's radio stays busy and its batteries drain faster (off by default; one lock per proxy) |
 | `TZ` (container env) | `TZ` | your timezone; the lock's clock runs on local time |
-| `alfred.devices_file` | `DEVICES_FILE` | path to `devices.json` |
+| `alfred.email` / `password` | `ALFRED_EMAIL` / `ALFRED_PASSWORD` | the household Alfred account used to fetch the keys |
+| `alfred.refresh` | `DEVICES_REFRESH` | `if_missing` (default), `always` or `never`: when to sign in |
+| `alfred.devices_file` | `DEVICES_FILE` | path to the `devices.json` key cache |
 | `locks[].unlock_code` | — | optional code HA must send to unlock |
 
 ## Home Assistant entities
@@ -178,6 +218,7 @@ A lock/unlock that the lock doesn't confirm within 20 s shows as **JAMMED**
 
 ```
 alfred2mqtt serve                      # run the MQTT bridge (the container default)
+alfred2mqtt login [--check]            # fetch lock keys from your Alfred account
 alfred2mqtt list                       # show locks in devices.json (keys masked)
 alfred2mqtt probe [--lock ID]          # connect once and print state + battery
 alfred2mqtt lock|unlock [--lock ID]    # operate a lock directly
@@ -198,7 +239,11 @@ contributors.
 ## Security
 
 Lock keys and passwords live only in your own `devices.json` and `config.yaml`
-(both gitignored). Nothing is sent to the Alfred cloud.
+(both gitignored). The Alfred cloud is contacted only to sign in and read the
+lock keys (at first start, or each start with `refresh: always`); the account
+password is sent to Alfred encrypted exactly as the Alfred app does, and tokens
+are never stored. No password, token or key is logged or published to MQTT.
+Anyone who can read your `devices.json` can open your door, so keep it mode 600.
 
 ## AI disclosure
 

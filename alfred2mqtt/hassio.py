@@ -15,6 +15,7 @@ import os
 log = logging.getLogger("alfred2mqtt.hassio")
 
 OPTIONS_PATH = "/data/options.json"
+_APP_SECRETS_CANDIDATES = ("/config/alfred_app.json", "/app/secrets/alfred_app.json")
 
 
 def _setenv(key: str, value) -> None:
@@ -52,6 +53,13 @@ def apply_addon_options() -> bool:
         log.warning("could not read %s: %s", OPTIONS_PATH, e)
         return False
 
+    _setenv("ALFRED_EMAIL", opts.get("alfred_email"))
+    _setenv("ALFRED_PASSWORD", opts.get("alfred_password"))
+    _setenv("DEVICES_REFRESH", opts.get("device_refresh"))
+    for path in _APP_SECRETS_CANDIDATES:
+        if os.path.exists(path):
+            _setenv("ALFRED_APP_SECRETS", path)
+            break
     _setenv("BLE_ADAPTER", opts.get("ble_adapter"))
     _setenv("ESPHOME_HOST", opts.get("esphome_host"))
     _setenv("ESPHOME_PORT", opts.get("esphome_port"))
@@ -71,8 +79,9 @@ def apply_addon_options() -> bool:
     else:
         _mqtt_from_supervisor()
 
-    # The add-on maps its config folder (addon_configs/<slug>) to /config, so
-    # users can drop devices.json there with the File editor or Samba. Forced
+    # The add-on maps its config folder (addon_configs/<slug>) to /config, where
+    # the fetched devices.json is cached (or users can drop their own there with
+    # the File editor or Samba). Forced
     # (not _setenv): the image's own DEVICES_FILE default points at /data.
     os.environ["DEVICES_FILE"] = "/config/devices.json"
     log.info("loaded Home Assistant add-on options")

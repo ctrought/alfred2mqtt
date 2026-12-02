@@ -1,7 +1,8 @@
 # alfred2mqtt for Home Assistant Container / any Docker host.
 #
 # 1. mkdir -p ./data && cp config.example.yaml ./data/config.yaml  (then edit it)
-# 2. Put your devices.json (lock keys, see README) in ./data/
+# 2. Set ALFRED_EMAIL / ALFRED_PASSWORD below (a household account the lock is shared
+#    to). On first start the keys are fetched and cached in ./data/devices.json.
 # 3. docker compose -f docker-compose.example.yml up -d
 services:
   alfred2mqtt:
@@ -14,6 +15,8 @@ services:
     environment:
       # Your timezone: the lock's clock (and so its event times) is local time.
       TZ: America/New_York
+      ALFRED_EMAIL: household@example.com
+      ALFRED_PASSWORD: ""
       # Any config.yaml key can be overridden here instead, e.g.:
       # MQTT_HOST: 192.0.2.10
       # ESPHOME_HOST: alfred-ble-proxy.local

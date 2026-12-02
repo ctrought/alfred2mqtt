@@ -11,7 +11,14 @@ mqtt:
   discovery_prefix: homeassistant   # env: MQTT_DISCOVERY_PREFIX
 
 alfred:
-  devices_file: devices.json # env: DEVICES_FILE  (lock keys; see README)
+  # Use a dedicated household Alfred account that the lock is shared to (an
+  # account can be signed in on one device at a time; see README).
+  email:                     # env: ALFRED_EMAIL
+  password:                  # env: ALFRED_PASSWORD
+  devices_file: devices.json # env: DEVICES_FILE  (cache of the fetched lock keys, mode 600)
+  refresh: if_missing        # env: DEVICES_REFRESH  (if_missing | always | never: when to sign in)
+  # app_secrets: secrets/alfred_app.json   # env: ALFRED_APP_SECRETS  (baked into the image)
+  # sdc_url: https://sdc-us.alfred-iot.com/api   # env: ALFRED_SDC_URL
 
 ble:
   enabled: true
@@ -35,8 +42,9 @@ wifi_bridge:
 
 transport_order: [ble]
 
-# Locks are normally read from devices.json (see README: "Getting your lock
-# keys"). You can also pin them here; `key` is the lock's password1 (hex).
+# Locks are normally fetched from your Alfred account on first start and cached
+# in devices.json (see README: "Getting your lock keys"). You can also pin them
+# here, which skips the cloud entirely; `key` is the lock's password1 (hex).
 # locks:
 #   - lock_id: "xxxx"
 #     name: Front Door

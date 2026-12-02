@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from .cloud.bootstrap import Provision, bootstrap, can_login, login_and_cache
+from .cloud.client import AlfredAuthError
 from .config import Config, LockConfig, locks_from_json
 from .controller import LockController
 from .mqtt.bridge import Bridge
@@ -13,6 +15,10 @@ from .transport.bridge import BridgeTransport
 
 log = logging.getLogger("alfred2mqtt.serve")
 
+# Background key-fetch retry (only when there is no cached devices.json).
+RETRY_FIRST = 300          # seconds
+RETRY_MAX = 6 * 3600
+
 
 def _resolve_locks(cfg: Config) -> list[LockConfig]:
     if cfg.locks:
@@ -20,11 +26,42 @@ def _resolve_locks(cfg: Config) -> list[LockConfig]:
     return locks_from_json(cfg.alfred.devices_file)
 
 
-async def _run(cfg: Config) -> None:
+async def _provision_retry(cfg: Config, restart: asyncio.Event) -> None:
+    """No cached keys and the cloud was unreachable: keep trying, gently.
+
+    A rejected login is never retried (bad password / locked account) - that
+    needs a config change, and hammering sign-in risks locking the account.
+    """
+    delay = RETRY_FIRST
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(delay)
+        try:
+            await loop.run_in_executor(None, login_and_cache, cfg.alfred)
+        except AlfredAuthError as e:
+            log.error("Alfred sign-in rejected (%s); not retrying. Fix the account "
+                      "settings and restart.", e)
+            return
+        except Exception as e:  # noqa: BLE001
+            delay = min(delay * 2, RETRY_MAX)
+            log.warning("lock key fetch failed again (%s); retrying in %d min",
+                        e, delay // 60)
+            continue
+        log.info("lock keys fetched; restarting the bridge to load them")
+        restart.set()
+        return
+
+
+async def _run(cfg: Config, prov: Provision | None = None) -> bool:
+    """Run the bridge. Returns True when it should be started again (keys arrived)."""
     locks = _resolve_locks(cfg)
+    restart = asyncio.Event()
+    retry_task = None
     if not locks:
         log.warning("no locks configured; provide devices.json (see README) or a "
                     "`locks:` block. Serving availability only.")
+        if prov is not None and prov.should_retry and can_login(cfg.alfred)[0]:
+            retry_task = asyncio.create_task(_provision_retry(cfg, restart))
     lock_map = {lc.lock_id: lc for lc in locks}
     loop = asyncio.get_running_loop()
 
@@ -83,7 +120,7 @@ async def _run(cfg: Config) -> None:
 
     poller = asyncio.create_task(poll())
     try:
-        while True:
+        while not restart.is_set():
             for c in bridge.controllers.values():
                 c.tick()
             await asyncio.sleep(5)
@@ -91,12 +128,20 @@ async def _run(cfg: Config) -> None:
         pass
     finally:
         poller.cancel()
+        if retry_task:
+            retry_task.cancel()
         for t in ordered:
             await t.stop()
         bridge.stop()
+    return restart.is_set()
 
 
 def run(config_path: str) -> None:
     cfg = Config.load(config_path)
     logging.getLogger().setLevel(cfg.log_level.upper())
-    asyncio.run(_run(cfg))
+    # Resolve the lock keys before anything starts: sign in to the Alfred cloud
+    # if policy says so (no cache yet, or refresh=always). An explicit `locks:`
+    # list never touches the cloud.
+    prov = Provision() if cfg.locks else bootstrap(cfg.alfred)
+    while asyncio.run(_run(cfg, prov)):
+        prov = Provision()          # the keys are cached now; don't sign in again

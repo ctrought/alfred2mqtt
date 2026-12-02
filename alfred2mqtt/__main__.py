@@ -4,6 +4,7 @@ Commands:
   list                  Show saved locks (keys masked).
   probe --lock <id>     Connect and print state + battery.
   lock / unlock         Operate a lock from the command line.
+  login                 Sign in to the Alfred cloud and save lock keys to devices.json.
   serve                 Run the MQTT bridge.
 """
 
@@ -65,6 +66,55 @@ def cmd_operate(args, command):
     asyncio.run(go())
 
 
+def cmd_login(args):
+    """Fetch lock keys from the Alfred cloud (the same thing `serve` does at startup)."""
+    import getpass
+    import os
+    from .cloud import bootstrap as bs
+    from .cloud.client import AlfredCloudError
+    from .config import Config
+
+    cfg = Config.load(args.config)
+    a = cfg.alfred
+    if args.out:
+        a.devices_file = args.out
+    email = args.email or a.email or input("Alfred account email: ")
+    password = os.environ.get("ALFRED_PASSWORD") or a.password or getpass.getpass(
+        "Alfred account password: ")
+    a.email, a.password = email, password
+    key = bs.load_crypto_key(a.app_secrets)
+    if key is None:
+        sys.exit(f"app constants not found ({a.app_secrets}); see README")
+    try:
+        records = bs.fetch(a, key)
+    except AlfredCloudError as e:
+        sys.exit(f"login failed: {e}")
+    if not records:
+        sys.exit("signed in, but the account has no Bluetooth door locks")
+
+    if args.check:     # compare against the cache by fingerprint; write nothing
+        have = {d["lock_id"]: d for d in bs.read_devices(a.devices_file)}
+        for r in records:
+            cached, mine = have.get(r.lock_id), r.to_entry()
+            if cached is None:
+                print(f"  {r.name or r.lock_id[:6]}: not in {a.devices_file}")
+                continue
+            fields = ("key", "password2", "system_id", "mac", "model")
+            res = {f: "SAME" if bs.digest(str(cached.get(f, ""))) == bs.digest(str(mine[f]))
+                   else "DIFF" for f in fields}
+            print(f"  {r.name or r.lock_id[:6]}: "
+                  + "  ".join(f"{f}={v}" for f, v in res.items()))
+        return
+
+    merged = bs.merge_devices(bs.read_devices(a.devices_file), records)
+    bs.save_devices(merged, a.devices_file)
+    for r in records:
+        print(f"  {r.name or r.lock_id:20} {r.lock_id[:6]}…  model={r.model}  mac={r.mac}  "
+              f"keyA={len(r.key)//2}B  keyB={len(r.password2)//2}B  "
+              f"systemId={len(r.system_id)//2}B{'  (shared)' if r.shared else ''}")
+    print(f"saved {len(records)} lock(s) to {a.devices_file} (mode 600)")
+
+
 def cmd_serve(args):
     from .hassio import apply_addon_options
     from .serve import run
@@ -89,6 +139,14 @@ def main(argv=None):
             q.set_defaults(func=cmd_probe)
         else:
             q.set_defaults(func=lambda a, _n=name: cmd_operate(a, _n.upper()))
+
+    pl = sub.add_parser("login")
+    pl.add_argument("--config", default="config.yaml")
+    pl.add_argument("--email", default="")
+    pl.add_argument("--out", default="", help="devices file to write (default: config's)")
+    pl.add_argument("--check", action="store_true",
+                    help="compare with the existing devices file by fingerprint; write nothing")
+    pl.set_defaults(func=cmd_login)
 
     ps = sub.add_parser("serve")
     ps.add_argument("--config", default="config.yaml")

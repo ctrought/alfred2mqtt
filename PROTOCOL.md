@@ -295,3 +295,28 @@ state at once; the follow-up `0x12` read publishes the full state and attributes
 (retained). An operate not confirmed within
 20 s is reported as JAMMED. State and battery are also polled every
 `ble.poll_interval` seconds.
+
+## Cloud key fetch (setup only)
+
+The per-lock keys come from the Alfred cloud; `alfred2mqtt/cloud/` implements the
+app's calls (Alfred Home 1.9.25082001). All bodies are
+`{"meta": {...}, "data": ...}`; replies are `{"status": "ok", "result": ...}`.
+
+| Step | Call | Notes |
+|---|---|---|
+| Hosts | `POST sdc-us.alfred-iot.com/api/v1/app-startup` | `result.appConfig.uacUrl` / `lockUrl` |
+| Challenge | `POST {uac}/v1/challenge` `{username, action: "signin", agentName, agentToken}` | returns `clientSecretKey`, `serverPubKey` (base64) |
+| Sign in | `POST {uac}/v1/signin` | `password` = base64 of NaCl `crypto_box(password, nonce, serverPubKey, clientSecretKey)` (MAC‖ciphertext); returns `accessToken`, `signToken` |
+| Devices | `POST {uac}/v2/device-list` (signed) | `conDevices[]` (type 2 = door lock, `conType` 1 = shared to you), `devGenerals[].master` = bridge id |
+| Details | `POST {lock}/v3/dev/detail` `{devs:[{deviceid, isshare}]}` (signed) | array of beans with `_id`, `mac`, `mode`, `extend` |
+
+Signed requests carry `Authorization: Bearer <accessToken>` and
+`X-UAC-Signature: UAC1-HMAC-SHA256;<ms>;<sig>`, where `sig` is base64url (no
+padding) of `HMAC-SHA256(signToken, "HMAC-SHA256\n<ms>\n" + sha256hex(canon))` and
+`canon = "POST\n<path incl. /api>\n" + sha256hex(body) + "\n"`.
+
+In `extend`, `password1`/`password2` are base64 of a Blowfish/ECB/PKCS5 encryption
+(with an app-wide key) of the key as a hex string plus one terminator byte;
+`systemId` is plain hex. After unwrapping they are the 12-byte key A, the 4-byte
+key B and the 8-byte system id used above. A lock shared to another account
+returns the same keys.

@@ -2,8 +2,10 @@
 
 Values come from a YAML file and/or environment variables (env overrides file),
 so the same image works as a standalone container (env) and as a Home Assistant
-app (hassio.py maps app options to env). Lock keys come from a devices.json
-(extracted with tools/extract_keys_frida.py) or an explicit `locks:` list.
+app (hassio.py maps app options to env). Lock keys are fetched from the Alfred
+cloud at startup (cloud/bootstrap.py) and cached in devices.json; an explicit
+`locks:` list or a pre-written devices.json (e.g. from
+tools/extract_keys_frida.py) skips the cloud entirely.
 """
 
 from __future__ import annotations
@@ -28,8 +30,13 @@ class MqttConfig:
 
 @dataclass
 class AlfredConfig:
-    """Where the per-lock keys are read from."""
-    devices_file: str = "devices.json"
+    """Alfred account (for the key fetch) + where the keys are cached."""
+    email: str | None = None
+    password: str | None = None
+    devices_file: str = "devices.json"      # cache of fetched lock keys
+    refresh: str = "if_missing"             # if_missing | always | never
+    app_secrets: str = "secrets/alfred_app.json"   # app-wide constants (not your login)
+    sdc_url: str = "https://sdc-us.alfred-iot.com/api"
 
 
 @dataclass
@@ -147,9 +154,13 @@ def _env_mqtt() -> dict:
 
 
 def _env_alfred() -> dict:
-    if os.environ.get("DEVICES_FILE"):
-        return {"devices_file": os.environ["DEVICES_FILE"]}
-    return {}
+    out: dict = {}
+    for key, env in (("email", "ALFRED_EMAIL"), ("password", "ALFRED_PASSWORD"),
+                     ("devices_file", "DEVICES_FILE"), ("refresh", "DEVICES_REFRESH"),
+                     ("app_secrets", "ALFRED_APP_SECRETS"), ("sdc_url", "ALFRED_SDC_URL")):
+        if os.environ.get(env):
+            out[key] = os.environ[env]
+    return out
 
 
 def _env_ble() -> dict:

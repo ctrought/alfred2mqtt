@@ -11,7 +11,8 @@ requires-python = ">=3.11"
 dependencies = [
     "paho-mqtt>=2.0",
     "pyyaml>=6.0",
-    "cryptography>=40",
+    "cryptography>=43",
+    "pynacl>=1.5",
     "requests>=2.28",
     "bleak>=0.22",
     "aioesphomeapi>=24",

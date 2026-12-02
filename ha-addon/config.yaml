@@ -18,6 +18,9 @@ map:
 services:
   - mqtt:want
 options:
+  alfred_email: ""
+  alfred_password: ""
+  device_refresh: if_missing
   ble_adapter: esphome
   esphome_host: ""
   esphome_port: 6053
@@ -31,6 +34,9 @@ options:
   mqtt_user: ""
   mqtt_pass: ""
 schema:
+  alfred_email: str?
+  alfred_password: password?
+  device_refresh: list(if_missing|always|never)
   ble_adapter: list(esphome|bleak|none)
   esphome_host: str?
   esphome_port: port?

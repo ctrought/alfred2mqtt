@@ -2,6 +2,7 @@
 secrets/*
 !secrets/.gitkeep
 devices.json
+alfred_agent.json
 /config.yaml
 # docker-compose.example.yml keeps config.yaml + devices.json (lock keys) here
 data/

@@ -42,6 +42,7 @@ lint: $(VENV) ## Byte-compile the package (quick sanity check)
 
 .PHONY: build
 build: engine ## Build the image for the local arch
+	@test -f secrets/alfred_app.json || echo "WARNING: secrets/alfred_app.json missing; image will not fetch keys from the cloud (run tools/extract_app_constants.py)"
 	$(ENGINE) build -t $(IMAGE):$(IMG_TAG) -t $(IMAGE):latest .
 
 .PHONY: ci
@@ -55,6 +56,7 @@ login: engine ## Registry login (uses $$GHCR_TOKEN, else `gh auth token`)
 
 .PHONY: push
 push: engine ## Build + push the multi-arch image
+	@test -f secrets/alfred_app.json || echo "WARNING: secrets/alfred_app.json missing; image will not fetch keys from the cloud (run tools/extract_app_constants.py)"
 ifeq ($(ENGINE_NAME),podman)
 	-@$(ENGINE) manifest rm $(IMAGE):$(IMG_TAG) >/dev/null 2>&1
 	-@$(ENGINE) rmi -f $(IMAGE):$(IMG_TAG) >/dev/null 2>&1
