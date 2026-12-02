@@ -186,3 +186,40 @@ def test_share_info_from_json(info, expect):
 def test_owned_lock_has_no_share_info(session):
     [rec] = signed_in(session).fetch_locks()
     assert rec.share is None
+
+
+def _shared_session(**info):
+    bean = lock_bean(device_id="SH1", shared=True)
+    bean["extend"]["shareinfo"].update(info)
+    return FakeSession(devices=[{"deviceId": "SH1", "deviceType": 2, "conType": 1}],
+                       general=[], details={"SH1": bean})
+
+
+def test_share_is_logged_as_full_control(caplog):
+    caplog.set_level("INFO", logger="alfred2mqtt.cloud")
+    signed_in(_shared_session(level=0, enable=1, state=2, type=0)).fetch_locks()
+    infos = [r for r in caplog.records if r.levelname == "INFO" and "shared" in r.message]
+    assert infos and "level=guest" in infos[0].message and "full control" in infos[0].message
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+@pytest.mark.parametrize("info", [
+    {"level": 0, "enable": 0, "state": 2, "type": 0},          # disabled
+    {"level": 0, "enable": 1, "state": 1, "type": 0},          # expired
+    {"level": 0, "enable": 1, "state": 3, "type": 0},          # deleted
+    {"level": 0, "enable": 1, "state": 2, "type": 2, "week": [1] * 7,
+     "start": "09:00", "end": "17:00"},                         # scheduled
+])
+def test_restricted_share_warns_that_the_lock_cannot_enforce_it(caplog, info):
+    caplog.set_level("INFO", logger="alfred2mqtt.cloud")
+    [rec] = signed_in(_shared_session(**info)).fetch_locks()
+    assert rec.key == KEY_A.hex()                               # still fetched and kept
+    warns = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warns) == 1 and "can't enforce" in warns[0]
+    assert KEY_A.hex() not in caplog.text and KEY_B.hex() not in caplog.text
+
+
+def test_owned_lock_logs_nothing_about_shares(session, caplog):
+    caplog.set_level("INFO", logger="alfred2mqtt.cloud")
+    signed_in(session).fetch_locks()
+    assert "shared" not in caplog.text

@@ -88,8 +88,9 @@ def read_devices(path: str) -> list[dict]:
 def merge_devices(existing: list[dict], fetched: list[LockRecord]) -> list[dict]:
     """Update cached entries from the cloud, keeping user fields.
 
-    Locks the cloud no longer returns are kept (their keys still work: the lock
-    knows nothing about cloud shares) with a warning. Never drops anything.
+    Locks the cloud no longer returns (e.g. a deleted share) are kept with a
+    warning: their keys still work, because the lock knows nothing about cloud
+    shares. Only re-pairing the lock changes them. Never drops anything.
     """
     out = [dict(d) for d in existing]
     index = {d["lock_id"]: d for d in out}
@@ -112,8 +113,9 @@ def merge_devices(existing: list[dict], fetched: list[LockRecord]) -> list[dict]
     seen = {r.lock_id for r in fetched}
     for d in existing:
         if d["lock_id"] not in seen:
-            log.warning("lock %s is no longer in the account; keeping its cached keys",
-                        d["lock_id"][:4] + "…")
+            log.warning("lock %s is no longer in the account; keeping its cached keys "
+                        "(removing a share doesn't change them: they open the lock "
+                        "until it is re-paired)", d["lock_id"][:4] + "…")
     return out
 
 

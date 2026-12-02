@@ -233,7 +233,9 @@ class AlfredCloud:
                 if bean is None:
                     log.warning("no details returned for lock %s", did[:4] + "…")
                     continue
-                out.append(_record(dev, bean, masters.get(did) or "", shared, self.crypto_key))
+                rec = _record(dev, bean, masters.get(did) or "", shared, self.crypto_key)
+                out.append(rec)
+                _log_share(rec)
             except ValueError as e:
                 log.warning("lock %s skipped: %s", did[:4] + "…", e)
         return out
@@ -257,6 +259,22 @@ def _record(dev: dict, bean: dict, master: str, shared: bool, crypto_key: bytes)
         system_id=hex_id(ext.get("systemId"), 8),
         bridge_id=master, shared=shared,
         share=ShareInfo.from_json(ext.get("shareinfo")) if shared else None)
+
+
+def _log_share(rec: LockRecord) -> None:
+    """Say plainly what a share means for the bridge: the lock checks only its
+    lock-wide keys, so the share's role, schedule and on/off switch (enforced by
+    the Alfred app alone) don't limit alfred2mqtt."""
+    if rec.share is None:
+        return
+    lid = rec.lock_id[:4] + "…"
+    log.info("lock %s is shared to this account (%s); every share gets the lock's "
+             "full keys, so alfred2mqtt has full control whatever the role",
+             lid, rec.share.describe())
+    if rec.share.restricted:
+        log.warning("lock %s: the Alfred app restricts this share (%s), but the lock "
+                    "can't enforce that; alfred2mqtt keeps full control. See README: "
+                    "Security", lid, rec.share.describe())
 
 
 def _enum_name(v: Any, names: tuple[str, ...], what: str) -> str:
