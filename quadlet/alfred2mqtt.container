@@ -1,0 +1,31 @@
+# Podman quadlet for alfred2mqtt.
+#
+# Rootful: copy to /etc/containers/systemd/ and keep the env file in
+# /etc/alfred2mqtt/. Rootless: copy to ~/.config/containers/systemd/ and point
+# EnvironmentFile at a file in your home directory. Then:
+#   systemctl daemon-reload && systemctl start alfred2mqtt
+#   (rootless: systemctl --user ...)
+[Unit]
+Description=alfred2mqtt (Alfred lock to Home Assistant over MQTT)
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=alfred2mqtt
+Image=ghcr.io/ctrought/alfred2mqtt:latest
+# Host networking reaches the ESPHome Bluetooth proxy and the broker on the LAN.
+Network=host
+# devices.json (the lock key cache) and an optional config.yaml live here.
+Volume=alfred2mqtt-data:/data
+# The lock's clock runs on local time.
+Environment=TZ=America/New_York
+# Settings and the Alfred account, kept out of this file (chmod 600). See README.
+EnvironmentFile=/etc/alfred2mqtt/alfred2mqtt.env
+# Optional: let podman-auto-update.timer pull new releases.
+AutoUpdate=registry
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target

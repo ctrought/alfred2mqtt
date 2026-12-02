@@ -5,6 +5,8 @@ over MQTT. The daemon talks to the lock over Bluetooth through an ESPHome
 Bluetooth proxy (or a local adapter) — no Alfred cloud and no Wi-Fi bridge are
 involved in day-to-day control.
 
+The Alfred cloud is only used once, to read the lock's keys from your account.
+
 Modeled on [enbrighten2mqtt](https://github.com/ctrought/enbrighten2mqtt) and
 [govee2mqtt](https://github.com/wez/govee2mqtt).
 
@@ -22,15 +24,58 @@ polled every `poll_interval`. Events seen this way carry the time and, where the
 lock reports one, the user slot, but not whether it was the keypad or the
 thumb-turn.
 
+## Contents
+
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Getting your lock keys](#getting-your-lock-keys)
+- [Install](#install)
+- [Configuration](#configuration)
+- [Home Assistant entities](#home-assistant-entities)
+- [MQTT topics](#mqtt-topics)
+- [Command line](#command-line)
+- [Limitations](#limitations)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+- [Security](#security)
+
+## Quick start
+
+You need an MQTT broker connected to Home Assistant, an ESP32 Bluetooth proxy
+near the door (see [Requirements](#requirements)), and a second Alfred account
+that your lock is shared to.
+
+```bash
+docker run -d --name alfred2mqtt --restart unless-stopped --network host \
+  -e ALFRED_EMAIL=household@example.com -e ALFRED_PASSWORD='your-password' \
+  -e MQTT_HOST=your-broker-host \
+  -e ESPHOME_HOST=alfred-ble-proxy.local -e ESPHOME_NOISE_PSK='proxy-api-key' \
+  -e TZ=America/New_York \
+  -v /srv/alfred2mqtt:/data \
+  ghcr.io/ctrought/alfred2mqtt:latest
+```
+
+The lock then appears in Home Assistant through MQTT discovery, under
+**Settings → Devices & services → MQTT**. Podman, Compose and the Home Assistant
+app are covered in [Install](#install).
+
 ## How it works
 
-```
-Home Assistant ──MQTT (discovery)── alfred2mqtt ── ESPHome Bluetooth proxy ── lock
+```text
+Home Assistant <--MQTT--> alfred2mqtt <--Bluetooth--> ESPHome proxy <--> lock
+                               |
+                               +--HTTPS, only while there is no key cache--> Alfred cloud
 ```
 
 The daemon speaks the lock's Bluetooth protocol (an AES-encrypted 20-byte frame
 on the Kaadas `FFE0` service), publishes Home Assistant MQTT discovery, and maps
 HA lock commands to the lock.
+
+Talking to the lock needs its keys. On first start alfred2mqtt signs in to your
+Alfred account, reads the keys and caches them in `devices.json`. From then on
+it never contacts the cloud: control keeps working if the internet or Alfred is
+down, and the Wi-Fi bridge isn't used at all.
 
 ## Requirements
 
@@ -66,14 +111,8 @@ the lock to your account. alfred2mqtt fetches them from the Alfred cloud **on
 first start** and caches them in `devices.json` (mode 600). Control is always
 local; the cloud is only used to read the keys.
 
-Set the account and start the container:
-
-```bash
-docker run -d --name alfred2mqtt --network host \
-  -e ALFRED_EMAIL=household@example.com -e ALFRED_PASSWORD='your-password' \
-  -e MQTT_HOST=your-broker-host -e ESPHOME_HOST=your-proxy \
-  -v /srv/alfred2mqtt:/data ghcr.io/ctrought/alfred2mqtt:latest
-```
+Give it the account with `ALFRED_EMAIL` / `ALFRED_PASSWORD` (or the matching
+`config.yaml` keys or app options), as in [Quick start](#quick-start).
 
 > [!IMPORTANT]
 > **Use a separate household account, not your own.** An Alfred account can be
@@ -101,6 +140,7 @@ To check that the cache still matches the account without changing anything:
 
 ```bash
 docker exec -it alfred2mqtt alfred2mqtt login --check   # signs in once; prints SAME/DIFF per field only
+# Podman: podman exec -it alfred2mqtt alfred2mqtt login --check
 ```
 
 ### Without storing your password
@@ -111,6 +151,7 @@ password is prompted for and never stored:
 
 ```bash
 docker run --rm -it -v /srv/alfred2mqtt:/data ghcr.io/ctrought/alfred2mqtt:latest login
+# Podman + quadlet volume: podman run --rm -it -v alfred2mqtt-data:/data ghcr.io/ctrought/alfred2mqtt:latest login
 ```
 
 That writes `/srv/alfred2mqtt/devices.json`. Then run the container without
@@ -148,23 +189,46 @@ Treat `devices.json` like a house key: keep it `chmod 600` and never share it.
 
 ## Install
 
-### Docker / Home Assistant Container
+All options run the same image. Host networking is required to reach the
+Bluetooth proxy and broker on the LAN. The `/data` volume keeps `devices.json`
+(the key cache) and an optional `config.yaml`.
+
+### Docker
+
+Use [Quick start](#quick-start), or Compose with
+[`docker-compose.example.yml`](docker-compose.example.yml):
 
 ```bash
 mkdir -p data
-cp config.example.yaml data/config.yaml     # set the MQTT broker, the proxy, the Alfred account
-chmod 600 data/config.yaml
-docker compose -f docker-compose.example.yml up -d
+cp docker-compose.example.yml docker-compose.yml   # set the account, broker and proxy
+docker compose up -d
 ```
 
-Or with plain Docker:
+Settings can also go in `data/config.yaml` (copy
+[`config.example.yaml`](config.example.yaml); `chmod 600` it, since it can hold
+the password).
+
+### Podman (quadlet)
+
+A systemd-managed container for Fedora, RHEL, Debian and other Podman hosts.
+This is how the project is deployed day to day.
 
 ```bash
-docker run -d --name alfred2mqtt --restart unless-stopped --network host \
-  -v "$PWD/data:/data" ghcr.io/ctrought/alfred2mqtt:latest
+sudo install -d -m 700 /etc/alfred2mqtt
+sudo install -m 600 quadlet/alfred2mqtt.env.example /etc/alfred2mqtt/alfred2mqtt.env
+sudoedit /etc/alfred2mqtt/alfred2mqtt.env            # account, broker, proxy
+sudo cp quadlet/alfred2mqtt.container /etc/containers/systemd/
+sudo systemctl daemon-reload
+sudo systemctl start alfred2mqtt
+journalctl -u alfred2mqtt -f                         # "fetched 1 lock(s)"
 ```
 
-### Home Assistant OS / Supervised (app, formerly add-on)
+See [`quadlet/alfred2mqtt.container`](quadlet/alfred2mqtt.container) for rootless
+use and automatic updates.
+
+### Home Assistant app (add-on)
+
+For Home Assistant OS or Supervised. It runs the same image.
 
 1. **Settings → Apps → App store → ⋮ → Repositories**, add
    `https://github.com/ctrought/alfred2mqtt`, then install **Alfred2MQTT**.
@@ -174,28 +238,48 @@ docker run -d --name alfred2mqtt --restart unless-stopped --network host \
    caches the keys in `devices.json` in the app's config folder
    (`/addon_configs/<id>_alfred2mqtt/`).
 
-The lock appears under **Settings → Devices & services → MQTT**.
+### From source
+
+```bash
+pip install -e .
+cp config.example.yaml config.yaml      # set the broker, the proxy and the account
+alfred2mqtt serve
+```
+
+The source build needs `secrets/alfred_app.json` to fetch keys (see
+[App constants](#app-constants)); without it, provide `devices.json` yourself.
 
 ## Configuration
 
-Copy [`config.example.yaml`](config.example.yaml) to `config.yaml`. Every key
-has an environment-variable equivalent (shown in the file; env wins), and the
-add-on options map to the same variables. The essentials:
+Set options with environment variables, `config.yaml`, or the app's options.
+Environment variables take priority. [`config.example.yaml`](config.example.yaml)
+lists every key.
 
-| Setting | Env var | What |
-|---|---|---|
-| `mqtt.host` / `port` / `username` / `password` | `MQTT_HOST` … `MQTT_PASS` | your broker |
-| `ble.adapter` | `BLE_ADAPTER` | `esphome` (proxy) or `bleak` (local adapter) |
-| `ble.esphome_host` | `ESPHOME_HOST` | the proxy's hostname or IP |
-| `ble.esphome_noise_psk` | `ESPHOME_NOISE_PSK` | the proxy's API encryption key |
-| `ble.poll_interval` | `BLE_POLL_INTERVAL` | seconds between state/battery reads (default 3600). Changes at the door arrive live regardless, so this mainly refreshes battery and settings changed in the Alfred app; `21600` (6 h) saves battery |
-| `ble.one_touch_window` | `BLE_ONE_TOUCH_WINDOW` | seconds One Touch Unlock stays armed (default 180) |
-| `ble.stay_connected` | `BLE_STAY_CONNECTED` | `true` holds the Bluetooth session open permanently: instant door updates and Activity events that say keypad/thumb-turn, but the lock's radio stays busy and its batteries drain faster (off by default; one lock per proxy) |
-| `TZ` (container env) | `TZ` | your timezone; the lock's clock runs on local time |
-| `alfred.email` / `password` | `ALFRED_EMAIL` / `ALFRED_PASSWORD` | the household Alfred account used to fetch the keys |
-| `alfred.refresh` | `DEVICES_REFRESH` | `if_missing` (default), `always` or `never`: when to sign in |
-| `alfred.devices_file` | `DEVICES_FILE` | path to the `devices.json` key cache |
-| `locks[].unlock_code` | — | optional code HA must send to unlock |
+| Environment variable | `config.yaml` | App option | Purpose |
+|---|---|---|---|
+| `ALFRED_EMAIL` / `ALFRED_PASSWORD` | `alfred.email` / `password` | `alfred_email` / `alfred_password` | The household Alfred account used to fetch the keys |
+| `DEVICES_REFRESH` | `alfred.refresh` | `device_refresh` | When to sign in: `if_missing` (default), `always` or `never` |
+| `DEVICES_FILE` | `alfred.devices_file` | – | Path to the `devices.json` key cache |
+| `MQTT_HOST` … `MQTT_PASS` | `mqtt.host` / `port` / `username` / `password` | `mqtt_*` | Your broker. Blank in the app means Home Assistant's broker |
+| `BLE_ADAPTER` | `ble.adapter` | `ble_adapter` | `esphome` (proxy) or `bleak` (local adapter) |
+| `ESPHOME_HOST` | `ble.esphome_host` | `esphome_host` | The proxy's hostname or IP |
+| `ESPHOME_NOISE_PSK` | `ble.esphome_noise_psk` | `esphome_noise_psk` | The proxy's API encryption key |
+| `BLE_POLL_INTERVAL` | `ble.poll_interval` | `poll_interval` | Seconds between state/battery reads (default 3600). Changes at the door arrive live regardless, so this mainly refreshes battery and settings changed in the Alfred app; `21600` (6 h) saves battery |
+| `BLE_ONE_TOUCH_WINDOW` | `ble.one_touch_window` | `one_touch_window` | Seconds One Touch Unlock stays armed (default 180) |
+| `BLE_STAY_CONNECTED` | `ble.stay_connected` | `stay_connected` | `true` holds the Bluetooth session open permanently: instant door updates and Activity events that say keypad/thumb-turn, but the lock's radio stays busy and its batteries drain faster (off by default; one lock per proxy) |
+| `TZ` | – | – | Your timezone (container env); the lock's clock runs on local time |
+| `LOG_LEVEL` | `log_level` | `log_level` | `INFO`, `DEBUG` and so on |
+| – | `locks[].unlock_code` | – | Optional code Home Assistant must send to unlock |
+
+### App constants
+
+`secrets/alfred_app.json` holds one constant from the Alfred app: the key it uses
+to unwrap lock keys sent by the cloud. It's the same for every user and isn't
+your login. The published image includes it, so you don't need to do anything.
+
+If you build the image yourself, create it from the Android app with
+`tools/extract_app_constants.py` (Frida, rooted device or emulator). The Home
+Assistant app also accepts one in its config folder.
 
 ## Home Assistant entities
 
@@ -233,40 +317,112 @@ timestamps the activity events.
 A lock/unlock that the lock doesn't confirm within 20 s shows as **JAMMED**
 (most often: the lock was asleep).
 
+## MQTT topics
+
+Topics live under `alfred2mqtt/<lock_id>/` (`base_topic` is configurable):
+
+| Topic | Direction | Payload |
+|---|---|---|
+| `…/state` | published | `LOCKED`, `UNLOCKED`, `LOCKING`, `UNLOCKING` or `JAMMED` |
+| `…/attributes` | published | JSON: battery, door, settings, RSSI, transport |
+| `…/event` | published | JSON activity event: `event_type`, `method`, `user` (slot), `at` (Unix time) |
+| `…/availability` | published | `online` / `offline` (with `alfred2mqtt/bridge/availability`) |
+| `…/set` | command | `LOCK`, or `UNLOCK [code]` |
+| `…/set/one_touch` | command | anything: arms One Touch Unlock |
+| `…/set/refresh` | command | anything: reads state and battery now |
+| `…/set/<option>` | command | `ON`/`OFF` for `away_mode`, `auto_lock`, `power_save`, `inside_lock`; `mute`/`softly`/`loud` for `volume` |
+
 ## Command line
 
-```
-alfred2mqtt serve                      # run the MQTT bridge (the container default)
-alfred2mqtt login [--check]            # fetch lock keys from your Alfred account
-alfred2mqtt list                       # show locks in devices.json (keys masked)
-alfred2mqtt probe [--lock ID]          # connect once and print state + battery
-alfred2mqtt lock|unlock [--lock ID]    # operate a lock directly
-```
+`serve` fetches the keys by itself when it needs to. The other commands are for
+setup and troubleshooting.
+
+| Command | What it does |
+|---|---|
+| `alfred2mqtt serve` | Runs the MQTT bridge. This is what the container does |
+| `alfred2mqtt login` | Fetches lock keys from your Alfred account into `devices.json` |
+| `alfred2mqtt login --check` | Compares the account's keys with `devices.json` by fingerprint; writes nothing |
+| `alfred2mqtt list` | Shows the locks in `devices.json`, keys masked |
+| `alfred2mqtt probe [--lock ID]` | Connects once and prints state and battery |
+| `alfred2mqtt lock` / `unlock [--lock ID]` | Operates a lock directly |
+
+In a container, prefix them with `docker exec -it alfred2mqtt` (or `podman exec`).
+
+## Limitations
+
+- **One proxy per lock client.** An ESPHome Bluetooth proxy serves one API client,
+  so the proxy can't also be used by Home Assistant's ESPHome integration.
+- **Door events arrive within about 10 s**, not instantly, unless
+  `stay_connected` is on (which costs battery).
+- **PIN codes, schedules and fingerprints aren't managed.** Use the Alfred app.
+- **The Wi-Fi bridge (WB1) isn't used.** Its link to the cloud can't be made local.
+- **Only the DB1 is tested.** Other Alfred/Kaadas Bluetooth locks with the same
+  protocol may work.
+- **App updates could break the key fetch.** It follows the Alfred app's current
+  sign-in (1.9.25082001). Control with cached keys doesn't depend on it.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| `could not fetch lock keys: /v1/signin: …` | Check `ALFRED_EMAIL`/`ALFRED_PASSWORD`. Rejected logins aren't retried; fix them and restart |
+| The Alfred app on your phone got signed out | You used your own account. Use a household account the lock is shared to |
+| Lock stops responding after re-adding or re-sharing it | The keys changed. Delete `devices.json` (or set `DEVICES_REFRESH=always` once) and restart |
+| `the account has no Bluetooth door locks` | Accept the share in the Alfred app on the household account first |
+| Lock shows unavailable or JAMMED | The lock was asleep or out of range of the proxy. Check the proxy's distance and that nothing else uses it |
+| More detail needed | Set `LOG_LEVEL=DEBUG`. Passwords and keys are never logged, even then |
 
 ## Development
 
 ```bash
-make test     # unit tests (offline, no hardware)
-make lint     # byte-compile check
-make build    # container image for the local arch
-make push     # multi-arch image to the registry
+make test     # unit tests (offline, no hardware or account)
+make ci       # tests, lint and a local image build
 ```
 
-[PROTOCOL.md](PROTOCOL.md) documents the lock's Bluetooth protocol for
-contributors.
+The Makefile uses Podman by default. Add `ENGINE=docker` to use Docker. It reads
+the image owner from your git remote, or you can set `OWNER=you`. Image builds
+include `secrets/alfred_app.json` when present and warn when it isn't.
+
+To release:
+
+1. Bump `version` in `pyproject.toml` and `ha-addon/config.yaml`.
+2. Run `make login` and `make release` to test and push a multi-arch image tagged
+   `X.Y.Z` and `latest`.
+3. Run `make tag` to create the git tag `vX.Y.Z`, then push it.
+
+| Path | Contents |
+|---|---|
+| `alfred2mqtt/protocol/` | The lock's Bluetooth frame, AES and commands |
+| `alfred2mqtt/transport/` | ESPHome proxy and local-adapter Bluetooth transports |
+| `alfred2mqtt/cloud/` | Alfred sign-in and key fetch |
+| `alfred2mqtt/controller.py` | Per-lock state, optimistic updates, One Touch |
+| `alfred2mqtt/mqtt/bridge.py` | MQTT and Home Assistant discovery |
+| `quadlet/`, `docker-compose.example.yml`, `ha-addon/` | Deployment examples and the Home Assistant app manifest |
+| `tools/` | Frida key and app-constant extractors |
+| `tests/` | Unit tests (`pytest`) |
+
+[PROTOCOL.md](PROTOCOL.md) documents the lock's Bluetooth protocol and the cloud
+key fetch.
 
 ## Security
 
-Lock keys and passwords live only in your own `devices.json` and `config.yaml`
-(both gitignored). The Alfred cloud is contacted only to sign in and read the
-lock keys (at first start, or each start with `refresh: always`); the account
-password is sent to Alfred encrypted exactly as the Alfred app does, and tokens
-are never stored. No password, token or key is logged or published to MQTT.
-Anyone who can read your `devices.json` can open your door, so keep it mode 600.
+- Anyone who can read `devices.json` can open your door. It's written with mode
+  600; keep it that way and back it up like a key. `secrets/`, `devices.json`,
+  `alfred_agent.json` and `config.yaml` are all gitignored.
+- Prefer environment variables, an env file (mode 600) or app options for the
+  Alfred password. `config.yaml` works, but it's a plain text file. The password
+  can be removed after the first fetch, or never stored at all
+  (see [Without storing your password](#without-storing-your-password)).
+- The Alfred cloud is contacted only to sign in and read the keys. The password
+  is sent encrypted as the Alfred app sends it, and tokens are never stored. No
+  password, token or key is logged or published to MQTT.
+- The bridge connects to the broker without TLS. Use broker authentication, and
+  treat your broker as able to unlock your door. Consider `unlock_code`.
 
 ## AI disclosure
 
-Built with Claude Code.
+Built with substantial AI assistance (Claude Code). The author directed the work
+and tested it on their own DB1 lock. Other models are untested.
 
 ## Legal
 
