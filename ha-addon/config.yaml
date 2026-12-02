@@ -1,7 +1,7 @@
 # Home Assistant add-on manifest. Runs the SAME published image as the
 # standalone container; bump `version` to the image tag on each release.
 name: Alfred2MQTT
-version: "0.1.0"
+version: "0.2.0"
 slug: alfred2mqtt
 description: Local control of Alfred smart locks (DB1) via MQTT
 url: https://github.com/ctrought/alfred2mqtt
