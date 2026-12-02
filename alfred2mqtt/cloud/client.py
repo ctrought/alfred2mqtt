@@ -19,7 +19,7 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import requests
@@ -56,6 +56,42 @@ class AlfredAuthError(AlfredCloudError):
     """Sign-in was rejected (bad credentials, locked account, ...). Don't retry."""
 
 
+# SharedKey.Level / SharedKey.State / Schedule.type in the app (model/SharedKey.java,
+# model/Schedule.java). These live only in the cloud: the lock never sees them.
+SHARE_LEVELS = ("guest", "family", "admin")
+SHARE_STATES = ("waiting", "expired", "received", "deleted")
+
+
+@dataclass
+class ShareInfo:
+    """What the cloud says about a lock shared to this account (`extend.shareinfo`)."""
+
+    level: str = ""          # guest / family / admin ("" if absent, "level N" if unknown)
+    enabled: bool | None = None
+    state: str = ""          # waiting / expired / received / deleted
+    schedule: str = ""       # always / weekly ... / from ... to ...
+
+    @classmethod
+    def from_json(cls, info: Any) -> "ShareInfo":
+        if not isinstance(info, dict):
+            return cls()
+        return cls(level=_enum_name(info.get("level"), SHARE_LEVELS, "level"),
+                   enabled=None if info.get("enable") is None else _int(info.get("enable")) == 1,
+                   state=_enum_name(info.get("state"), SHARE_STATES, "state"),
+                   schedule=_schedule(info))
+
+    @property
+    def restricted(self) -> bool:
+        """Disabled, not active, or limited to a schedule (all enforced by the app only)."""
+        return (self.enabled is False or self.state not in ("", "received")
+                or self.schedule not in ("", "always"))
+
+    def describe(self) -> str:
+        enabled = {True: "yes", False: "no", None: "?"}[self.enabled]
+        return (f"level={self.level or '?'} enabled={enabled} state={self.state or '?'} "
+                f"schedule={self.schedule or '?'}")
+
+
 @dataclass
 class LockRecord:
     lock_id: str
@@ -68,6 +104,7 @@ class LockRecord:
     system_id: str = ""      # 8 B as hex
     bridge_id: str = ""
     shared: bool = False
+    share: ShareInfo | None = field(default=None, compare=False)
 
     def to_entry(self) -> dict:
         return {"lock_id": self.lock_id, "name": self.name, "mac": self.mac,
@@ -218,7 +255,34 @@ def _record(dev: dict, bean: dict, master: str, shared: bool, crypto_key: bytes)
         key=unwrap_secret(ext.get("password1"), crypto_key, 12).hex(),
         password2=unwrap_secret(ext.get("password2"), crypto_key, 4).hex(),
         system_id=hex_id(ext.get("systemId"), 8),
-        bridge_id=master, shared=shared)
+        bridge_id=master, shared=shared,
+        share=ShareInfo.from_json(ext.get("shareinfo")) if shared else None)
+
+
+def _enum_name(v: Any, names: tuple[str, ...], what: str) -> str:
+    i = _int(v)
+    if i is None:
+        return ""
+    return names[i] if 0 <= i < len(names) else f"{what} {i}"
+
+
+def _schedule(info: dict) -> str:
+    """Schedule.getScheduleString(): type 2 = weekly time window, 3 = a period in
+    unix seconds, anything else = always."""
+    kind = _int(info.get("type"))
+    start, end = str(info.get("start") or ""), str(info.get("end") or "")
+    if kind == 2:
+        days = info.get("week") if isinstance(info.get("week"), list) else []
+        mask = "".join("1" if _int(d) == 1 else "0" for d in days)   # app's 7-day order
+        return f"weekly days={mask or '?'} {start}-{end}"
+    if kind == 3:
+        try:
+            fmt = "%Y-%m-%d %H:%M UTC"
+            return (f"from {time.strftime(fmt, time.gmtime(int(start)))} "
+                    f"to {time.strftime(fmt, time.gmtime(int(end)))}")
+        except (TypeError, ValueError, OverflowError, OSError):
+            return f"period {start}-{end}"
+    return "always" if kind is not None else ""
 
 
 def _as_list(res: Any) -> list:

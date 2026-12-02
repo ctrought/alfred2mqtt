@@ -71,39 +71,36 @@ def cmd_login(args):
     import getpass
     import os
     from .cloud import bootstrap as bs
-    from .cloud.client import AlfredCloudError
+    from .cloud.client import AlfredCloud, AlfredCloudError
+    from .cloud.crypto import mask_email
     from .config import Config
 
     cfg = Config.load(args.config)
     a = cfg.alfred
     if args.out:
         a.devices_file = args.out
+    configured = a.email
     email = args.email or a.email or input("Alfred account email: ")
-    password = os.environ.get("ALFRED_PASSWORD") or a.password or getpass.getpass(
-        "Alfred account password: ")
+    # The configured password (ALFRED_PASSWORD, also set inside the container)
+    # belongs to the configured account: never send it for another one.
+    same_account = not configured or email.strip().lower() == configured.strip().lower()
+    password = ((os.environ.get("ALFRED_PASSWORD") or a.password) if same_account else "") \
+        or getpass.getpass(f"Alfred password for {mask_email(email)}: ")
     a.email, a.password = email, password
     key = bs.load_crypto_key(a.app_secrets)
     if key is None:
         sys.exit(f"app constants not found ({a.app_secrets}); see README")
+    cloud = AlfredCloud(key, bs.agent_token(a.devices_file, persist=not args.check),
+                        a.sdc_url)
     try:
-        records = bs.fetch(a, key)
+        records = bs.fetch(a, key, cloud=cloud)
     except AlfredCloudError as e:
         sys.exit(f"login failed: {e}")
     if not records:
         sys.exit("signed in, but the account has no Bluetooth door locks")
 
     if args.check:     # compare against the cache by fingerprint; write nothing
-        have = {d["lock_id"]: d for d in bs.read_devices(a.devices_file)}
-        for r in records:
-            cached, mine = have.get(r.lock_id), r.to_entry()
-            if cached is None:
-                print(f"  {r.name or r.lock_id[:6]}: not in {a.devices_file}")
-                continue
-            fields = ("key", "password2", "system_id", "mac", "model")
-            res = {f: "SAME" if bs.digest(str(cached.get(f, ""))) == bs.digest(str(mine[f]))
-                   else "DIFF" for f in fields}
-            print(f"  {r.name or r.lock_id[:6]}: "
-                  + "  ".join(f"{f}={v}" for f, v in res.items()))
+        _print_check(records, bs.read_devices(a.devices_file), a.devices_file)
         return
 
     merged = bs.merge_devices(bs.read_devices(a.devices_file), records)
@@ -113,6 +110,35 @@ def cmd_login(args):
               f"keyA={len(r.key)//2}B  keyB={len(r.password2)//2}B  "
               f"systemId={len(r.system_id)//2}B{'  (shared)' if r.shared else ''}")
     print(f"saved {len(records)} lock(s) to {a.devices_file} (mode 600)")
+
+
+CHECK_FIELDS = ("key", "password2", "system_id", "mac", "model")
+
+
+def _print_check(records, cached_entries, devices_file):
+    """`login --check`: SAME/DIFF per field against the cache, plus what the cloud
+    says about the share. Prints fingerprint comparisons only, never a key."""
+    from .cloud import bootstrap as bs
+
+    def find(r):
+        for f, v in (("lock_id", r.lock_id), ("device_id", r.device_id), ("mac", r.mac)):
+            for d in cached_entries:
+                if v and str(d.get(f, "")).lower() == v.lower():
+                    return d
+        return None
+
+    for r in records:
+        label = r.name or r.lock_id[:6]
+        owner = "shared to this account" if r.shared else "owned by this account"
+        share = f"  [{r.share.describe()}]" if r.share else ""
+        print(f"  {label}: {owner}{share}")
+        cached, mine = find(r), r.to_entry()
+        if cached is None:
+            print(f"    not in {devices_file}")
+            continue
+        res = {f: "SAME" if bs.digest(str(cached.get(f, ""))) == bs.digest(str(mine[f]))
+               else "DIFF" for f in CHECK_FIELDS}
+        print("    " + "  ".join(f"{f}={v}" for f, v in res.items()))
 
 
 def cmd_serve(args):

@@ -154,3 +154,35 @@ def test_non_json_reply_is_cloud_error():
     s.post = lambda *a, **k: FakeResponse(ValueError("x"), 502)
     with pytest.raises(AlfredCloudError):
         cloud(s)._post("https://h/api", "/p")
+
+
+def test_share_info_is_parsed_but_not_saved():
+    from alfred2mqtt.cloud.client import ShareInfo
+    bean = lock_bean(device_id="SH1", shared=True)
+    bean["extend"]["shareinfo"].update({"level": 2, "enable": 1, "state": 2, "type": 0})
+    s = FakeSession(devices=[{"deviceId": "SH1", "deviceType": 2, "conType": 1}],
+                    general=[], details={"SH1": bean})
+    [rec] = signed_in(s).fetch_locks()
+    assert rec.share == ShareInfo(level="admin", enabled=True, state="received",
+                                  schedule="always")
+    assert not rec.share.restricted
+    assert "share" not in rec.to_entry()
+
+
+@pytest.mark.parametrize("info, expect", [
+    ({}, ("", None, "", "")),
+    ({"level": 1, "enable": 0, "state": 1, "type": 3, "start": "0", "end": "86400"},
+     ("family", False, "expired", "from 1970-01-01 00:00 UTC to 1970-01-02 00:00 UTC")),
+    ({"level": 7, "state": 9}, ("level 7", None, "state 9", "")),
+])
+def test_share_info_from_json(info, expect):
+    from alfred2mqtt.cloud.client import ShareInfo
+    si = ShareInfo.from_json(info)
+    assert (si.level, si.enabled, si.state, si.schedule) == expect
+    assert si.restricted == (expect[1] is False or expect[2] not in ("", "received")
+                             or expect[3] not in ("", "always"))
+
+
+def test_owned_lock_has_no_share_info(session):
+    [rec] = signed_in(session).fetch_locks()
+    assert rec.share is None

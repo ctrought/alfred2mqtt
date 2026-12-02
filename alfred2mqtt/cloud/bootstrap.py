@@ -54,9 +54,9 @@ def load_crypto_key(path: str) -> bytes | None:
     return None
 
 
-def agent_token(devices_file: str) -> str:
+def agent_token(devices_file: str, persist: bool = True) -> str:
     """A stable per-install UUID, like the app's DEVICE_ID, so every sign-in
-    comes from the same 'device'."""
+    comes from the same 'device'. With persist=False a missing one is not saved."""
     p = Path(devices_file).with_name("alfred_agent.json")
     try:
         tok = json.loads(p.read_text()).get("agent_token")
@@ -65,6 +65,8 @@ def agent_token(devices_file: str) -> str:
     except (OSError, ValueError, AttributeError):
         pass
     tok = str(uuid.uuid4())
+    if not persist:
+        return tok
     try:
         _write_private(p, json.dumps({"agent_token": tok}))
     except OSError as e:
